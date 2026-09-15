@@ -1,0 +1,27 @@
+[package]
+name = "litra-desktop"
+version = "1.0.0"
+edition = "2021"
+authors = ["clearcmos"]
+description = "Desktop front-ends for Logitech Litra lights: a KDE Plasma 6 plasmoid and a macOS menubar app"
+repository = "https://github.com/clearcmos/litra-desktop"
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+# The upstream library, taken from crates.io rather than vendored. Everything
+# this repo builds sits on top of its public API; nothing here patches it.
+#
+# default-features = false is load-bearing, not tidiness. The crate's defaults
+# are its CLI and MCP server, which drag in clap, tabled, ureq, rmcp and tokio.
+# The menubar app uses only litra::{Device, DeviceHandle, Litra}, so turning
+# them off drops 86 transitive crates and every advisory that came with them,
+# rustls included. The plasmoid does not link this at all: it shells out to the
+# `litra` binary from the distro package.
+litra = { version = "3.3.0", default-features = false }
+eframe = "0.29"
+tray-icon = "0.19"
+
+[[bin]]
+name = "litra-menubar"
+path = "src/main.rs"

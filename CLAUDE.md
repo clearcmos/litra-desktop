@@ -130,6 +130,56 @@ fix depends on:
 - **`LITRA_DISABLE_UPDATE_CHECK=1` on the poll.** The CLI otherwise makes a
   daily network call, from inside plasmashell.
 
+### 2026-09-15 - concurrent CLI calls corrupt the power reading
+
+The clearest finding here, and not a UI bug at all. `litra devices --json` and
+`litra brightness` open the same hidraw device, and **a read taken while a write
+is in flight returns the wrong power state**. Measured: 9 of 21 reads reported
+the light as off while it was physically on, with writes issued at the rate a
+slider drag produces. Sequential access is reliable at every delay tested; only
+overlap corrupts. Symptom was the tray icon and the ON/OFF line flipping while
+adjusting sliders, and again when reopening the popup, because opening fires an
+immediate read that landed on top of commands still finishing.
+
+Device access is therefore serialised, in both directions:
+
+- `statusSource.poll()` refuses to start while `shell.pending > 0`.
+- A read that gets overlapped mid-flight is discarded, detected by `pending`
+  being non-zero on return or by `shell.serial` having advanced during it.
+- Both guards expire after 10 s so a command that never reports back cannot
+  suppress reads for the rest of the session.
+
+**Anything added here that shells out to `litra` must go through `shell.run()`
+and respect these guards.** A bare `connectSource` will reintroduce this, and it
+presents as a flickering icon rather than as an obvious error.
+
+### 2026-09-15 - polls fought the sliders
+
+Three separate mechanisms, all introduced with the polling work, all presenting
+as values resetting themselves while being adjusted:
+
+- **A poll after every command.** `shell.onNewData` re-read the device each
+  time, so a drag at roughly 12 Hz queued a read per command, each reporting the
+  state from when it started, landing out of order on the values being dragged.
+  Replaced with `settleRead`, one re-read once command activity stops.
+- **Silently dropped commands.** The executable engine keys sources by command
+  string and `connectSource` on an already-connected source is a no-op, so
+  dragging back over a value just sent (70, 71, 70) dropped the repeat. The
+  device stayed on the older value while the UI showed the newer one, and the
+  next poll "corrected" the UI backwards. Every invocation now carries a unique
+  serial as a trailing shell comment.
+- **Polls overwriting bound properties.** The guard was 900 ms while polling
+  every 1500 ms, so it always expired before the next poll and every adjustment
+  got a device write behind it. While the popup is open the user now owns
+  brightness and temperature: they are adopted once on open, then left alone.
+  Power is still adopted continuously, since a stale icon is the bug this widget
+  exists to prevent, and a button is not something anyone drags.
+
+Both sliders also carry `snapMode: SnapAlways`; without it the handle rests
+between steps while a rounded value is sent, so the two disagree. The status
+line no longer restates brightness and temperature, which made it re-render on
+every drag.
+
 ### 2026-09-14 - the plasmoid shipped without a file it imports
 
 `package()` used to name each plasmoid file individually, so a new file shipped

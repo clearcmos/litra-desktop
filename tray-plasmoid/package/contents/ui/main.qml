@@ -44,7 +44,10 @@ PlasmoidItem {
         if (!devicePresent) {
             return i18n("No Litra device found");
         }
-        return lightOn ? i18n("On - %1% - %2K", brightness, temperature) : i18n("Off");
+        // Deliberately no brightness or temperature here: the sliders above
+        // already show them, and restating them made this line re-render on
+        // every drag.
+        return lightOn ? i18n("On") : i18n("Off");
     }
 
     readonly property color statusColor: {
@@ -76,14 +79,17 @@ PlasmoidItem {
 
     preferredRepresentation: compactRepresentation
 
-    // A poll issued just before a command lands would report the pre-command
-    // state and undo the user's own click. Ignore polled values for a short
-    // settle window after we drive the device ourselves. Held per field, so an
-    // out-of-band power change still lands while a slider is being dragged.
+    // A poll issued just before a toggle lands would report the pre-command
+    // state and undo the user's own click, so polled power is ignored for a
+    // short settle window after we drive it ourselves. The same window is how
+    // long command activity has to stop before a settling re-read.
     readonly property int settleMs: 900
     property double powerHeldUntil: 0
-    property double brightnessHeldUntil: 0
-    property double temperatureHeldUntil: 0
+
+    // True until the device values have been adopted for this popup session.
+    // Set again every time the popup opens or closes, so an external change
+    // still shows up the next time you look at the widget.
+    property bool adoptDeviceValues: true
 
     // The sliders live in fullRepresentation, which Plasma destroys when the
     // popup closes, so "is the user dragging" has to be held out here where
@@ -103,22 +109,43 @@ PlasmoidItem {
 
         property bool inFlight: false
         property double startedAt: 0
+        // shell.serial when this read started, so a read that overlapped a
+        // command can be recognised and thrown away.
+        property int serialAtStart: 0
 
         onNewData: function (sourceName, data) {
             disconnectSource(sourceName);
             inFlight = false;
+
+            // `litra devices` and `litra brightness` open the same hidraw
+            // device, and a read taken while a write is in flight comes back
+            // with the wrong power state: measured 9 of 21 reads reporting the
+            // light as off while it was physically on, during writes at the
+            // rate a slider drag produces. Sequential access is reliable, so
+            // discard any read a command overlapped rather than trusting it.
+            if (shell.pending > 0 || shell.serial !== serialAtStart) {
+                return;
+            }
+
             root.applyDeviceRead(data["exit code"], data["stdout"] || "", (data["stderr"] || "").trim());
         }
 
         function poll() {
-            // Self-healing guard: one read at a time, but a source that never
-            // came back must not wedge polling for the life of the session.
             const now = Date.now();
+            // Never start a read while a command is running, for the same
+            // reason. settleRead picks it up once the commands stop. Self
+            // healing: a command that never reported back must not suppress
+            // reads for the life of the session.
+            if (shell.pending > 0 && now - shell.lastRunAt < 10000) {
+                return;
+            }
+            // Same guard for the read itself.
             if (inFlight && now - startedAt < 10000) {
                 return;
             }
             inFlight = true;
             startedAt = now;
+            serialAtStart = shell.serial;
             connectSource(root.statusCommand);
         }
     }
@@ -129,27 +156,57 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
 
+        // The executable engine keys sources by their command string, and
+        // connectSource on an already-connected source is silently a no-op.
+        // Dragging a slider back over a value it just sent would therefore
+        // drop the repeat, leaving the device on the older value while the UI
+        // showed the newer one. A serial makes every invocation unique; the
+        // shell ignores the trailing comment.
+        property int serial: 0
+        // Commands still running. Reads are suppressed while this is above
+        // zero; see the contention note in statusSource.
+        property int pending: 0
+        property double lastRunAt: 0
+
         onNewData: function (sourceName, data) {
             disconnectSource(sourceName);
+            pending = Math.max(0, pending - 1);
             const exitCode = data["exit code"];
             if (exitCode !== 0) {
                 root.reportCommandFailure(exitCode, (data["stderr"] || "").trim());
             }
-            // Re-read immediately so the widget settles on what the hardware
-            // actually did rather than on what we asked it to do.
-            statusSource.poll();
+            // Deliberately no poll here. Re-reading after every command meant a
+            // slider drag queued a device read per command, each reporting the
+            // state from when it started, all landing out of order on top of
+            // the values being dragged. settleRead waits for the activity to
+            // stop instead.
+            settleRead.restart();
         }
 
         function run(command) {
-            connectSource(command);
+            serial += 1;
+            pending += 1;
+            lastRunAt = Date.now();
+            connectSource(command + " # " + serial);
         }
     }
 
     // Poll cadence. The collapsed case is the common one and has to stay cheap;
     // one `litra devices --json` costs roughly 25 ms of CPU, so 5 s in the
     // panel is negligible and still corrects a stale icon quickly. triggeredOnStart
-    // gives the first read at load, which is what makes the widget correct after
-    // a plasmashell restart instead of defaulting to off.
+    // One re-read once commands stop arriving, rather than one per command.
+    Timer {
+        id: settleRead
+
+        interval: root.settleMs
+        onTriggered: statusSource.poll()
+    }
+
+    // Poll cadence. The collapsed case is the common one and has to stay cheap;
+    // one `litra devices --json` costs roughly 25 ms of CPU, so 5 s in the
+    // panel is negligible and still corrects a stale icon quickly.
+    // triggeredOnStart gives the first read at load, which is what makes the
+    // widget correct after a plasmashell restart instead of defaulting to off.
     Timer {
         id: statusPoll
 
@@ -161,6 +218,7 @@ PlasmoidItem {
     }
 
     onExpandedChanged: {
+        adoptDeviceValues = true;
         if (expanded) {
             statusSource.poll();
         } else {
@@ -206,11 +264,27 @@ PlasmoidItem {
         if (now >= root.powerHeldUntil) {
             root.lightOn = state.on;
         }
-        if (now >= root.brightnessHeldUntil && !root.brightnessDragging) {
+
+        // Power is always adopted: a stale icon over a dark room is the bug
+        // this widget exists to avoid, and the button is not something the user
+        // drags. Brightness and temperature are different. While the popup is
+        // open the user owns those two, so they are adopted exactly once when
+        // it opens and then left alone until it closes. Reading them back
+        // continuously fought every adjustment, because a read issued before a
+        // command reports the pre-command value and lands after that command's
+        // settle window has already expired.
+        if (!root.adoptDeviceValues) {
+            return;
+        }
+
+        if (!root.brightnessDragging) {
             root.brightness = state.brightnessPercent;
         }
-        if (now >= root.temperatureHeldUntil && !root.temperatureDragging) {
+        if (!root.temperatureDragging) {
             root.temperature = state.temperature;
+        }
+        if (root.expanded) {
+            root.adoptDeviceValues = false;
         }
     }
 
@@ -221,7 +295,6 @@ PlasmoidItem {
         // The device stores brightness while it is off and stays off, so the
         // slider is live either way; gating it on lightOn made the control
         // look broken and then snap back on the next read.
-        root.brightnessHeldUntil = Date.now() + root.settleMs;
         shell.run("litra brightness --percentage " + root.brightness);
     }
 
@@ -229,7 +302,6 @@ PlasmoidItem {
         if (!root.controlsEnabled) {
             return;
         }
-        root.temperatureHeldUntil = Date.now() + root.settleMs;
         shell.run("litra temperature --value " + root.temperature);
     }
 
@@ -361,6 +433,9 @@ PlasmoidItem {
                 to: 100
                 value: root.brightness
                 stepSize: 1
+                // Without snapping, the handle rests between steps while the
+                // value sent to the device is rounded, so the two disagree.
+                snapMode: QQC2.Slider.SnapAlways
 
                 onPressedChanged: root.brightnessDragging = pressed
                 onMoved: {
@@ -388,6 +463,7 @@ PlasmoidItem {
                 to: root.maxTemperature
                 value: root.temperature
                 stepSize: 100
+                snapMode: QQC2.Slider.SnapAlways
 
                 onPressedChanged: root.temperatureDragging = pressed
                 onMoved: {

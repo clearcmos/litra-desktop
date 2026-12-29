@@ -25,7 +25,7 @@ trap 'rm -rf "$work"' EXIT
 # touched.
 staged="$work/src/litra-plasmoid"
 mkdir -p "$staged/tray-plasmoid"
-cp -r "$source_package" "$staged/tray-plasmoid/package"
+cp -R "$source_package" "$staged/tray-plasmoid/package"
 cp "$repo_root/LICENSE" "$staged/"
 
 (

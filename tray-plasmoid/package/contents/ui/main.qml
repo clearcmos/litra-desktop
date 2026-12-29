@@ -221,9 +221,6 @@ PlasmoidItem {
         }
     }
 
-    // Poll cadence. The collapsed case is the common one and has to stay cheap;
-    // one `litra devices --json` costs roughly 25 ms of CPU, so 5 s in the
-    // panel is negligible and still corrects a stale icon quickly. triggeredOnStart
     // One re-read once commands stop arriving, rather than one per command.
     Timer {
         id: settleRead

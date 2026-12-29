@@ -1,19 +1,13 @@
 # litra-desktop
 
-Desktop front-ends for Logitech Litra lights: a KDE Plasma 6 plasmoid and a
-macOS menubar app. Both sit on top of
-[`timrogers/litra-rs`](https://github.com/timrogers/litra-rs).
+A KDE Plasma 6 plasmoid for Logitech Litra lights. It shells out to the `litra`
+binary from [`timrogers/litra-rs`](https://github.com/timrogers/litra-rs).
 
-**This is not a fork.** It contains no copy of upstream's Rust. The plasmoid
-shells out to the `litra` binary; the menubar app depends on the `litra` crate
-from crates.io. There is nothing to merge and no upstream branch to track.
+**This is not a fork.** It contains no copy of upstream's code, so there is
+nothing to merge and no upstream branch to track.
 
 ## Project structure
 
-- `Cargo.toml` - `litra-menubar` binary. Depends on `litra` from crates.io with
-  `default-features = false`; see the comment in the file for why that matters.
-- `src/main.rs` - the macOS menubar app (egui + `tray-icon`). Uses only
-  `litra::{Device, DeviceHandle, Litra}`, all public API.
 - `tray-plasmoid/` - the Plasma 6 plasmoid. Links nothing; shells out to `litra`.
   - `package/metadata.json` - plasmoid manifest. **The plugin id
     `io.github.clearcmos.litra` is load-bearing**: Plasma stores it in the
@@ -27,6 +21,7 @@ from crates.io. There is nothing to merge and no upstream branch to track.
     Keep it free of Qt and Plasma references; it is the only part of the widget
     that is unit-testable.
   - `tests/litra.test.mjs` - unit tests for those helpers. No Qt, no device.
+  - `tests/run-unit-tests.sh` - runs them and fails under 95% coverage.
   - `tests/run-qml-checks.sh` - resolves the Qt 6 tools and runs either the full
     qmllint (default, needs Plasma installed) or a `qmlformat` parse check
     (`--parse-only`, used by CI).
@@ -36,17 +31,16 @@ from crates.io. There is nothing to merge and no upstream branch to track.
   - `install.sh` - dev installer via `kpackagetool6` into
     `~/.local/share/plasma/plasmoids/`.
 - `PKGBUILD` - the `litra-plasmoid` Arch package. Ships the widget only and
-  `depends=('litra')` for the CLI. **Builds no Rust at all.**
+  `depends=('litra')` for the CLI.
 
 ## Checks
 
-Every one of these runs in `.github/workflows/ci.yml`. One line each:
+All of these run in `.github/workflows/ci.yml`, except that CI runs
+`run-qml-checks.sh` with `--parse-only`. One line each:
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo build --locked
-node --test tray-plasmoid/tests/*.test.mjs
+bash tray-plasmoid/tests/run-unit-tests.sh
+npx --yes prettier@3.10.3 --check 'tray-plasmoid/**/*.mjs'
 bash tray-plasmoid/tests/run-qml-checks.sh
 shellcheck tray-plasmoid/install.sh tray-plasmoid/tests/*.sh
 shellcheck --shell=bash --exclude=SC2034,SC2154,SC2164 PKGBUILD
@@ -69,8 +63,12 @@ Notes:
   at all. CI runs `--parse-only`, which uses `qmlformat` (no warning categories,
   so nothing to drift) purely to confirm `main.qml` parses. Do not read a green
   CI as "the QML is lint-clean".
-- `src/main.rs` has no tests by choice. It is a macOS-oriented egui/`tray-icon`
-  event loop; CI compiles, formats and clippy-lints it so it cannot rot.
+- `main.qml` has no unit tests by choice: it only runs inside Plasma. The lint
+  covers it, and its testable logic lives in `litra.mjs`.
+- Dependabot updates the pinned GitHub Actions monthly. The Prettier version is
+  written in `ci.yml`, `README.md` and here, and is bumped by hand.
+- There is no changelog and there are no releases: git history is the record,
+  and `pkgver` in `PKGBUILD` comes from the commit count and hash.
 
 ## Code style
 
@@ -88,21 +86,10 @@ Notes:
 
 ### 2026-09-14 - split out of the litra-rs fork
 
-This code previously lived in `clearcmos/litra-rs`, a fork of upstream. The fork
-changed **zero lines** of upstream Rust (`src/lib.rs`, `src/main.rs`,
-`src/mcp.rs` were byte-identical), so it existed purely to carry two GUIs and a
-PKGBUILD. The cost was real: a 30-commit upstream backlog, a Rust 1.92 to 1.95
-toolchain gap pinned in four places, a 5,959-line `Cargo.lock` diff on every
-merge, and `cargo audit` triage for crates only the unused macOS binary pulled.
-
-Neither GUI needed the fork. The plasmoid shells out and uses only upstream CLI
-commands. The menubar app imports only `litra::{DeviceHandle, Litra}`, both
-public API, verified by compiling it against the crates.io release before
-committing to this layout. So both moved here and the fork was retired.
-
-`default-features = false` on the `litra` dependency drops 86 transitive crates
-(the CLI and MCP stacks: clap, tabled, ureq, rmcp, tokio) and every advisory
-that came with them, rustls included.
+This code previously lived in `clearcmos/litra-rs`, a fork of upstream that
+changed none of upstream's own code. It existed only to carry the widget and a
+PKGBUILD, at the cost of a merge backlog and toolchain pins. The plasmoid uses
+only upstream CLI commands, so it moved here and the fork was retired.
 
 ### 2026-09-14 - the tray icon lied about the light
 

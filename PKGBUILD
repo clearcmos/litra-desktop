@@ -6,8 +6,7 @@ arch=('any')
 url='https://github.com/clearcmos/litra-desktop'
 license=('MIT')
 # The widget shells out to the `litra` CLI and links nothing, so the stock
-# upstream package is all it needs. This used to build a forked CLI from
-# source; it no longer builds any Rust at all.
+# upstream package is all it needs.
 depends=('litra' 'plasma-workspace')
 source=("$pkgname::git+https://github.com/clearcmos/litra-desktop.git")
 sha256sums=('SKIP')
@@ -29,7 +28,7 @@ package() {
     # list silently dropped a JS module that main.qml imports, which installs a
     # widget that will not load at all.
     install -d "$plasmoid_dir"
-    cp -r tray-plasmoid/package/. "$plasmoid_dir/"
+    cp -R tray-plasmoid/package/. "$plasmoid_dir/"
     find "$plasmoid_dir" -type d -exec chmod 755 {} +
     find "$plasmoid_dir" -type f -exec chmod 644 {} +
 

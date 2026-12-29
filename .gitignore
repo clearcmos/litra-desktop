@@ -1,14 +1,9 @@
-# Cargo build output. Large and fully regenerable.
-/target
-
 # makepkg working directories and built packages. The PKGBUILD clones fresh
 # from GitHub, so anything it leaves here is disposable.
 /pkg/
-/src/litra-plasmoid/
+/src/
 /litra-plasmoid/
 /*.pkg.tar.zst
 
 # Per-machine agent settings, not shared.
 **/.claude/settings.local.json
-
-.DS_Store

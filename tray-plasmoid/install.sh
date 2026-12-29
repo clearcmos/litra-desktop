@@ -19,7 +19,7 @@ if ! command -v litra >/dev/null 2>&1; then
 fi
 
 # Upgrade if already installed, otherwise install.
-if kpackagetool6 -t Plasma/Applet -l 2>/dev/null | grep -qx "$PLUGIN_ID"; then
+if grep -qx "$PLUGIN_ID" < <(kpackagetool6 -t Plasma/Applet -l 2>/dev/null); then
     echo "Upgrading $PLUGIN_ID..."
     kpackagetool6 -t Plasma/Applet -u "$PKG_DIR"
 else

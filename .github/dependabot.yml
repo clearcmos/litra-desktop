@@ -1,0 +1,9 @@
+# Only GitHub Actions are versioned here. The widget has no package dependencies,
+# and Dependabot cannot see the Prettier version inside ci.yml's npx command,
+# so that one is bumped by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

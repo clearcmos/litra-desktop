@@ -49,7 +49,7 @@ jobs:
         run: bash tray-plasmoid/tests/run-qml-checks.sh --parse-only
 
       - name: shellcheck
-        run: shellcheck tray-plasmoid/install.sh tray-plasmoid/tests/*.sh
+        run: shellcheck tray-plasmoid/install.sh tray-plasmoid/tests/*.sh tray-plasmoid/tests/widget/bin/*
 
   packaging:
     name: Packaging

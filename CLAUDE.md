@@ -22,6 +22,9 @@ nothing to merge and no upstream branch to track.
     that is unit-testable.
   - `tests/litra.test.mjs` - unit tests for those helpers. No Qt, no device.
   - `tests/run-unit-tests.sh` - runs them and fails under 95% coverage.
+  - `tests/widget/run.mjs` - behaviour tests for `main.qml`: the real file under
+    plain `qml6`, off screen, with the fake `litra` and `systemctl` in
+    `tests/widget/bin/`. Never touches the real light or systemd. Needs Plasma.
   - `tests/run-qml-checks.sh` - resolves the Qt 6 tools and runs either the full
     qmllint (default, needs Plasma installed) or a `qmlformat` parse check
     (`--parse-only`, used by CI).
@@ -35,14 +38,16 @@ nothing to merge and no upstream branch to track.
 
 ## Checks
 
-All of these run in `.github/workflows/ci.yml`, except that CI runs
-`run-qml-checks.sh` with `--parse-only`. One line each:
+These run in `.github/workflows/ci.yml`, except for the two that need Plasma: CI
+runs `run-qml-checks.sh` with `--parse-only` and leaves out `widget/run.mjs`. Run
+both here before pushing a change to `main.qml`. One line each:
 
 ```bash
 bash tray-plasmoid/tests/run-unit-tests.sh
 npx --yes prettier@3.10.3 --check 'tray-plasmoid/**/*.mjs'
 bash tray-plasmoid/tests/run-qml-checks.sh
-shellcheck tray-plasmoid/install.sh tray-plasmoid/tests/*.sh
+node tray-plasmoid/tests/widget/run.mjs
+shellcheck tray-plasmoid/install.sh tray-plasmoid/tests/*.sh tray-plasmoid/tests/widget/bin/*
 shellcheck --shell=bash --exclude=SC2034,SC2154,SC2164 PKGBUILD
 bash tray-plasmoid/tests/check-packaging.sh
 ```
@@ -63,8 +68,9 @@ Notes:
   at all. CI runs `--parse-only`, which uses `qmlformat` (no warning categories,
   so nothing to drift) purely to confirm `main.qml` parses. Do not read a green
   CI as "the QML is lint-clean".
-- `main.qml` has no unit tests by choice: it only runs inside Plasma. The lint
-  covers it, and its testable logic lives in `litra.mjs`.
+- `widget/run.mjs` proves what the widget does with the light, not how it looks
+  or how clicks behave in the panel. The fake light answers the way the CLI does,
+  so a change in the CLI's own behaviour needs a look at the real one.
 - Dependabot updates the pinned GitHub Actions monthly. The Prettier version is
   written in `ci.yml`, `README.md` and here, and is bumped by hand.
 - There is no changelog and there are no releases: git history is the record,
@@ -78,11 +84,34 @@ Notes:
   the representation Components. Without it qmllint reports every such access as
   unqualified, which buries real findings.
 - New plasmoid logic that can be written as a pure function belongs in
-  `contents/code/litra.mjs` with a test, not inline in `main.qml`. QML in a
-  Plasma widget is only testable by installing it and looking at the panel.
+  `contents/code/litra.mjs` with a test, not inline in `main.qml`. Behaviour that
+  needs QML gets a scenario in `tests/widget/run.mjs`.
 - No em dashes or double dashes in prose (project rule).
 
 ## Decision log
+
+### 2026-12-29 - defects found by an audit
+
+Each has a scenario in `tests/widget/run.mjs` that failed before the fix.
+
+- **Turn On wrote old values back.** It sent `on`, then the popup's brightness
+  and temperature. Those are read once when the popup opens, so after
+  agent-light restored the user's 250 lm, Turn On put its 40 lm back. It now
+  sends only `on`, since the device keeps both values while off.
+- **The 10 s guards did not work.** A command that never returned kept every
+  later read from being used, and a stuck read was "retried" by connecting a
+  source that was still connected, which does nothing. Both are now dropped after
+  `stuckMs`. The CLI waits for the light's answer with no limit of its own.
+- **Garbled reads were clamped.** Two processes reading the light at once can get
+  each other's answers. A value outside the device's range now discards the whole
+  read. One that is wrong but inside the range still cannot be told apart, so the
+  icon can be wrong until the next read.
+- **Writes overlapped.** Only reads were kept apart from writes. Commands now run
+  one at a time, and a newer slider value replaces one still waiting.
+- **Every command left a source name in plasmashell for good**, because each had
+  a serial number. The suffix now alternates between two values.
+- `qmllint` exits 0 on warnings by default, so the full lint could not fail. It
+  now runs with `--max-warnings 0`.
 
 ### 2026-09-14 - split out of the litra-rs fork
 
@@ -139,13 +168,13 @@ overlap corrupts. Symptom was the tray icon and the ON/OFF line flipping while
 adjusting sliders, and again when reopening the popup, because opening fires an
 immediate read that landed on top of commands still finishing.
 
-Device access is therefore serialised, in both directions:
+Reads are therefore kept apart from this widget's own commands:
 
-- `statusSource.poll()` refuses to start while `shell.pending > 0`.
-- A read that gets overlapped mid-flight is discarded, detected by `pending`
-  being non-zero on return or by `shell.serial` having advanced during it.
-- Both guards expire after 10 s so a command that never reports back cannot
-  suppress reads for the rest of the session.
+- `statusSource.poll()` refuses to start while `shell.busy`.
+- A read that gets overlapped mid-flight is discarded, detected by `shell.busy`
+  on return or by `shell.serial` having advanced during it.
+- A command or read that takes longer than `stuckMs` is dropped, so it cannot
+  suppress reads for the rest of the session (see 2026-12-29).
 
 **Anything added here that shells out to `litra` must go through `shell.run()`
 and respect these guards.** A bare `connectSource` will reintroduce this, and it
@@ -164,12 +193,14 @@ as values resetting themselves while being adjusted:
   string and `connectSource` on an already-connected source is a no-op, so
   dragging back over a value just sent (70, 71, 70) dropped the repeat. The
   device stayed on the older value while the UI showed the newer one, and the
-  next poll "corrected" the UI backwards. Every invocation now carries a unique
-  serial as a trailing shell comment.
+  next poll "corrected" the UI backwards. Every invocation carries a trailing
+  shell comment that differs from the one before it (two values since
+  2026-12-29).
 - **Polls overwriting bound properties.** The guard was 900 ms while polling
   every 1500 ms, so it always expired before the next poll and every adjustment
   got a device write behind it. While the popup is open the user now owns
-  brightness and temperature: they are adopted once on open, then left alone.
+  brightness and temperature: they are adopted once on open and after either
+  switch is used, then left alone.
   Power is still adopted continuously, since a stale icon is the bug this widget
   exists to prevent, and a button is not something anyone drags.
 

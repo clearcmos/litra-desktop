@@ -14,6 +14,8 @@ export const MAX_BRIGHTNESS_PERCENT = 100;
 export const ERROR_BAD_JSON = "bad-json";
 /** The JSON parsed but was not the array of device objects we expect. */
 export const ERROR_UNEXPECTED_SHAPE = "unexpected-shape";
+/** A value lies outside the range the device itself reports. */
+export const ERROR_GARBLED = "garbled";
 
 function clamp(value, lower, upper) {
     return Math.max(lower, Math.min(upper, value));
@@ -21,6 +23,10 @@ function clamp(value, lower, upper) {
 
 function isFiniteNumber(value) {
     return typeof value === "number" && Number.isFinite(value);
+}
+
+function isOutOfRange(value, lower, upper) {
+    return [value, lower, upper].every(isFiniteNumber) && lower < upper && (value < lower || value > upper);
 }
 
 /**
@@ -47,6 +53,10 @@ export function lumenToPercent(lumen, minLumen, maxLumen) {
  * Returns `{ok: false, error}` for unreadable output, `{ok: true, present:
  * false}` when no device is plugged in, and the full state otherwise. Errors
  * are returned as codes rather than sentences so the caller owns translation.
+ *
+ * When two processes talk to the light at once, one can receive the other's
+ * answer: a Glow has reported its colour temperature, 3700, as its brightness.
+ * Such a read is an error, not a brightness of 100%.
  */
 export function deviceStateFromJson(stdout) {
     let parsed;
@@ -61,7 +71,7 @@ export function deviceStateFromJson(stdout) {
     }
 
     if (parsed.length === 0) {
-        return { ok: true, present: false, count: 0 };
+        return { ok: true, present: false };
     }
 
     const first = parsed[0];
@@ -69,10 +79,20 @@ export function deviceStateFromJson(stdout) {
         return { ok: false, error: ERROR_UNEXPECTED_SHAPE };
     }
 
+    if (
+        isOutOfRange(first.brightness_in_lumen, first.minimum_brightness_in_lumen, first.maximum_brightness_in_lumen) ||
+        isOutOfRange(
+            first.temperature_in_kelvin,
+            first.minimum_temperature_in_kelvin,
+            first.maximum_temperature_in_kelvin,
+        )
+    ) {
+        return { ok: false, error: ERROR_GARBLED };
+    }
+
     return {
         ok: true,
         present: true,
-        count: parsed.length,
         name: typeof first.device_type_display === "string" ? first.device_type_display : "",
         // `litra on` and `litra off` target every connected device, so the
         // icon answers "is any light lit", not "is device zero lit".

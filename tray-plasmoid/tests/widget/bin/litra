@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fake `litra` for the off-screen widget tests. The light is a few files in
+# $FAKE_LIGHT; touching hang-read, hang-write or garble there breaks the next
+# call once, and slow makes every write take a varying time.
+
+log() { echo "$(date +%s%3N) $$ ${LITRA_DISABLE_UPDATE_CHECK:-unset} $*" >>"$FAKE_LIGHT/log"; }
+once() { [ -e "$FAKE_LIGHT/$1" ] && rm "$FAKE_LIGHT/$1"; }
+
+log start "$@"
+
+if [ "$1" = devices ]; then
+    if once hang-read; then exec sleep 60; fi
+    lumen=$(cat "$FAKE_LIGHT/lumen")
+    if once garble; then lumen=3700; fi
+    printf '[{"device_type_display":"Fake Glow","is_on":%s,"brightness_in_lumen":%s,"temperature_in_kelvin":3700,' \
+        "$(cat "$FAKE_LIGHT/on")" "$lumen"
+    printf '"minimum_brightness_in_lumen":20,"maximum_brightness_in_lumen":250,'
+    printf '"minimum_temperature_in_kelvin":2700,"maximum_temperature_in_kelvin":6500}]\n'
+    exit 0
+fi
+
+if once hang-write; then exec sleep 60; fi
+if [ -e "$FAKE_LIGHT/slow" ]; then sleep "0.$(printf '%03d' $((RANDOM % 150 + 10)))"; fi
+
+case $1 in
+on) echo true >"$FAKE_LIGHT/on" ;;
+off) echo false >"$FAKE_LIGHT/on" ;;
+# The CLI rounds a percentage of the 20-250 lm range up.
+brightness) echo $((($3 * 230 + 99) / 100 + 20)) >"$FAKE_LIGHT/lumen" ;;
+esac
+log end "$@"

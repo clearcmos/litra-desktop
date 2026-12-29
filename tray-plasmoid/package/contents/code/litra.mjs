@@ -91,3 +91,17 @@ export function deviceStateFromJson(stdout) {
             : 6500,
     };
 }
+
+/**
+ * Read `systemctl show -p LoadState,ActiveState <unit>`.
+ *
+ * systemctl exits 0 for a unit that does not exist, so whether it is installed
+ * comes from LoadState. Empty output (no systemd) counts as not installed.
+ */
+export function unitStateFromShow(stdout) {
+    const lines = String(stdout).split("\n");
+    return {
+        installed: lines.includes("LoadState=loaded"),
+        running: ["active", "activating", "reloading"].some((state) => lines.includes("ActiveState=" + state)),
+    };
+}

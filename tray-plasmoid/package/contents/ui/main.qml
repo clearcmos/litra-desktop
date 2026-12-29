@@ -101,6 +101,36 @@ PlasmoidItem {
     // update check would otherwise fire from inside plasmashell.
     readonly property string statusCommand: "LITRA_DISABLE_UPDATE_CHECK=1 litra devices --json"
 
+    // Optional companion: a user service that lights the Litra when a coding
+    // agent finishes. The switch for it shows only where the unit is installed.
+    readonly property string agentLightUnit: "agent-light.service"
+    property bool agentLightInstalled: false
+    property bool agentLightOn: false
+
+    Plasma5Support.DataSource {
+        id: agentLightSource
+
+        engine: "executable"
+        connectedSources: []
+
+        onNewData: function (sourceName, data) {
+            disconnectSource(sourceName);
+            // The switch was just used; settleRead reads again once that is done.
+            if (shell.pending > 0) {
+                return;
+            }
+            const unit = Litra.unitStateFromShow(data["stdout"] || "");
+            root.agentLightInstalled = unit.installed;
+            root.agentLightOn = unit.running;
+        }
+
+        function poll() {
+            connectSource("systemctl --user show -p LoadState,ActiveState " + root.agentLightUnit);
+        }
+    }
+
+    Component.onCompleted: agentLightSource.poll()
+
     Plasma5Support.DataSource {
         id: statusSource
 
@@ -173,7 +203,7 @@ PlasmoidItem {
             pending = Math.max(0, pending - 1);
             const exitCode = data["exit code"];
             if (exitCode !== 0) {
-                root.reportCommandFailure(exitCode, (data["stderr"] || "").trim());
+                root.reportCommandFailure(sourceName.split(" ")[0], exitCode, (data["stderr"] || "").trim());
             }
             // Deliberately no poll here. Re-reading after every command meant a
             // slider drag queued a device read per command, each reporting the
@@ -199,7 +229,10 @@ PlasmoidItem {
         id: settleRead
 
         interval: root.settleMs
-        onTriggered: statusSource.poll()
+        onTriggered: {
+            statusSource.poll();
+            agentLightSource.poll();
+        }
     }
 
     // Poll cadence. The collapsed case is the common one and has to stay cheap;
@@ -221,16 +254,17 @@ PlasmoidItem {
         adoptDeviceValues = true;
         if (expanded) {
             statusSource.poll();
+            agentLightSource.poll();
         } else {
             brightnessDragging = false;
             temperatureDragging = false;
         }
     }
 
-    function reportCommandFailure(exitCode, stderr) {
+    function reportCommandFailure(program, exitCode, stderr) {
         // Cleared by the next successful read, so a transient failure does not
         // stick around once the device is answering again.
-        root.errorText = stderr.length > 0 ? i18n("litra: %1", stderr) : i18n("litra exited with %1", exitCode);
+        root.errorText = stderr.length > 0 ? i18n("%1: %2", program, stderr) : i18n("%1 exited with %2", program, exitCode);
     }
 
     function applyDeviceRead(exitCode, stdout, stderr) {
@@ -238,7 +272,7 @@ PlasmoidItem {
 
         if (exitCode !== 0) {
             root.devicePresent = false;
-            root.reportCommandFailure(exitCode, stderr);
+            root.reportCommandFailure("litra", exitCode, stderr);
             return;
         }
 
@@ -326,6 +360,14 @@ PlasmoidItem {
         // Optimistic, so the click feels instant. The read that follows the
         // command, and every poll after it, is what makes it true.
         root.lightOn = turningOn;
+    }
+
+    function setAgentLight(on) {
+        // enable/disable, not only start/stop, so the choice outlives a logout.
+        // Through shell.run because a stopping service may still be switching
+        // the light off, and no device read may overlap that.
+        shell.run("systemctl --user " + (on ? "enable" : "disable") + " --now " + root.agentLightUnit);
+        root.agentLightOn = on;
     }
 
     // Throttle slider updates to ~12 Hz so we don't flood the device with
@@ -491,6 +533,14 @@ PlasmoidItem {
                     font.pointSize: Kirigami.Theme.smallFont.pointSize
                 }
             }
+        }
+
+        PlasmaComponents.Switch {
+            Layout.fillWidth: true
+            visible: root.agentLightInstalled
+            text: i18n("Light up when an agent finishes")
+            checked: root.agentLightOn
+            onToggled: root.setAgentLight(checked)
         }
 
         Item {

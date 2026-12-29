@@ -13,6 +13,7 @@ import {
     ERROR_UNEXPECTED_SHAPE,
     deviceStateFromJson,
     lumenToPercent,
+    unitStateFromShow,
 } from "../package/contents/code/litra.mjs";
 
 const GLOW = {
@@ -119,4 +120,22 @@ test("deviceStateFromJson tolerates a device missing optional fields", () => {
     assert.equal(state.temperature, 4500);
     assert.equal(state.minTemperature, 2700);
     assert.equal(state.maxTemperature, 6500);
+});
+
+test("a running unit is installed and on", () => {
+    assert.deepEqual(unitStateFromShow("LoadState=loaded\nActiveState=active\n"), { installed: true, running: true });
+});
+
+test("a stopped or failed unit is installed and off", () => {
+    for (const state of ["inactive", "failed", "deactivating"]) {
+        assert.deepEqual(unitStateFromShow(`LoadState=loaded\nActiveState=${state}\n`), {
+            installed: true,
+            running: false,
+        });
+    }
+});
+
+test("a missing unit or no systemd hides the switch", () => {
+    assert.equal(unitStateFromShow("LoadState=not-found\nActiveState=inactive\n").installed, false);
+    assert.equal(unitStateFromShow("").installed, false);
 });

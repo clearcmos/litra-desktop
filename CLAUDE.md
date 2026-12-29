@@ -130,6 +130,17 @@ fix depends on:
 - **`LITRA_DISABLE_UPDATE_CHECK=1` on the poll.** The CLI otherwise makes a
   daily network call, from inside plasmashell.
 
+### 2026-12-28 - a switch for the agent-light service
+
+The popup has a switch for `agent-light.service`, a user unit from outside this
+repository that lights the Litra when a coding agent finishes. The widget only
+runs `systemctl --user enable --now` or `disable --now` on it, so the choice
+outlives a logout, and it hides the switch where the unit is not installed.
+The command goes through `shell.run()` although it is not a `litra` call: a
+stopping service switches its own light off first, and `systemctl` returns only
+after that, so no device read overlaps it. The unit's state is read when the
+widget loads, when the popup opens and after a command, not on the poll timer.
+
 ### 2026-09-15 - concurrent CLI calls corrupt the power reading
 
 The clearest finding here, and not a UI bug at all. `litra devices --json` and

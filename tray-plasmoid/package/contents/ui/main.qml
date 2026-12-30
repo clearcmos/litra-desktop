@@ -30,13 +30,18 @@ PlasmoidItem {
     property int minTemperature: 2700
     property int maxTemperature: 6500
     property string deviceName: ""
+    // What the last read said went wrong; the next good read clears it.
     property string errorText: ""
+    // What the last command said went wrong. Kept until a later command works or
+    // the popup closes: the next read is a second away, too soon to have read it.
+    property string commandError: ""
+    readonly property string shownError: commandError.length > 0 ? commandError : errorText
 
     readonly property bool controlsEnabled: deviceProbed && devicePresent
 
     readonly property string statusText: {
-        if (errorText.length > 0) {
-            return errorText;
+        if (shownError.length > 0) {
+            return shownError;
         }
         if (!deviceProbed) {
             return i18n("Checking device...");
@@ -51,7 +56,7 @@ PlasmoidItem {
     }
 
     readonly property color statusColor: {
-        if (errorText.length > 0) {
+        if (shownError.length > 0) {
             return Kirigami.Theme.negativeTextColor;
         }
         if (!devicePresent) {
@@ -88,7 +93,8 @@ PlasmoidItem {
 
     // True until the device values have been adopted for this popup session.
     // Set again every time the popup opens or closes, so an external change
-    // still shows up the next time you look at the widget.
+    // still shows up the next time you look at the widget, and when either
+    // switch is used, because agent-light changes the brightness as it stops.
     property bool adoptDeviceValues: true
 
     // The sliders live in fullRepresentation, which Plasma destroys when the
@@ -99,7 +105,12 @@ PlasmoidItem {
 
     // A panel widget has no business making network calls, and the CLI's daily
     // update check would otherwise fire from inside plasmashell.
-    readonly property string statusCommand: "LITRA_DISABLE_UPDATE_CHECK=1 litra devices --json"
+    readonly property string litraCommand: "LITRA_DISABLE_UPDATE_CHECK=1 litra"
+    readonly property string statusCommand: litraCommand + " devices --json"
+
+    // How long a command or a read may take before the widget gives up on it.
+    // `litra` waits for the light's answer with no limit of its own.
+    readonly property int stuckMs: 10000
 
     // Optional companion: a user service that lights the Litra when a coding
     // agent finishes. The switch for it shows only where the unit is installed.
@@ -115,8 +126,9 @@ PlasmoidItem {
 
         onNewData: function (sourceName, data) {
             disconnectSource(sourceName);
-            // The switch was just used; settleRead reads again once that is done.
-            if (shell.pending > 0) {
+            // Either the switch was just used, and settleRead reads again once
+            // that is done, or systemctl did not answer: keep the last state.
+            if (shell.busy || data["exit code"] !== 0) {
                 return;
             }
             const unit = Litra.unitStateFromShow(data["stdout"] || "");
@@ -153,7 +165,7 @@ PlasmoidItem {
             // light as off while it was physically on, during writes at the
             // rate a slider drag produces. Sequential access is reliable, so
             // discard any read a command overlapped rather than trusting it.
-            if (shell.pending > 0 || shell.serial !== serialAtStart) {
+            if (shell.busy || shell.serial !== serialAtStart) {
                 return;
             }
 
@@ -161,64 +173,107 @@ PlasmoidItem {
         }
 
         function poll() {
-            const now = Date.now();
             // Never start a read while a command is running, for the same
-            // reason. settleRead picks it up once the commands stop. Self
-            // healing: a command that never reported back must not suppress
-            // reads for the life of the session.
-            if (shell.pending > 0 && now - shell.lastRunAt < 10000) {
+            // reason. settleRead picks it up once the commands stop.
+            if (shell.busy) {
                 return;
             }
-            // Same guard for the read itself.
-            if (inFlight && now - startedAt < 10000) {
+            if (inFlight) {
+                // Connecting a source that is still connected does nothing, so a
+                // stuck read has to be dropped first. The next poll starts anew:
+                // reconnecting right away could get the dropped source back.
+                if (Date.now() - startedAt >= root.stuckMs) {
+                    disconnectSource(root.statusCommand);
+                    inFlight = false;
+                    root.errorText = i18n("%1 did not finish", "litra");
+                }
                 return;
             }
             inFlight = true;
-            startedAt = now;
+            startedAt = Date.now();
             serialAtStart = shell.serial;
             connectSource(root.statusCommand);
         }
     }
 
+    // Commands run one at a time: two `litra` processes writing at once can land
+    // in either order, which leaves the light on a value the slider has left.
     Plasma5Support.DataSource {
         id: shell
 
         engine: "executable"
         connectedSources: []
 
-        // The executable engine keys sources by their command string, and
-        // connectSource on an already-connected source is silently a no-op.
-        // Dragging a slider back over a value it just sent would therefore
-        // drop the repeat, leaving the device on the older value while the UI
-        // showed the newer one. A serial makes every invocation unique; the
-        // shell ignores the trailing comment.
+        property var queue: []
+        property var current: null
+        readonly property bool busy: current !== null
+        // Commands started so far, so a read can tell that one overlapped it.
         property int serial: 0
-        // Commands still running. Reads are suppressed while this is above
-        // zero; see the contention note in statusSource.
-        property int pending: 0
-        property double lastRunAt: 0
 
         onNewData: function (sourceName, data) {
-            disconnectSource(sourceName);
-            pending = Math.max(0, pending - 1);
-            const exitCode = data["exit code"];
-            if (exitCode !== 0) {
-                root.reportCommandFailure(sourceName.split(" ")[0], exitCode, (data["stderr"] || "").trim());
+            if (current === null || sourceName !== current.source) {
+                disconnectSource(sourceName);
+                return;
             }
+            const exitCode = data["exit code"];
+            finish(exitCode === 0 ? "" : root.failureText(current.program, exitCode, (data["stderr"] || "").trim()));
+        }
+
+        // A command still waiting in the same slot is replaced: only the newest
+        // slider value or switch position is worth sending.
+        function run(program, command, slot) {
+            const next = {
+                "program": program,
+                "command": command,
+                "slot": slot
+            };
+            const waiting = queue.findIndex(item => item.slot === slot);
+            if (waiting >= 0) {
+                queue[waiting] = next;
+            } else {
+                queue.push(next);
+            }
+            startNext();
+        }
+
+        function startNext() {
+            if (current !== null || queue.length === 0) {
+                return;
+            }
+            const next = queue.shift();
+            serial += 1;
+            // Plasma keeps every source name it has seen for as long as it runs,
+            // so names have to repeat. Reconnecting a name straight after its
+            // disconnect returns the old result instead of running it again, so
+            // a trailing shell comment that alternates keeps two commands in a
+            // row from sharing one.
+            next.source = next.command + " # " + (serial % 2);
+            current = next;
+            stuckCommand.restart();
+            connectSource(next.source);
+        }
+
+        function finish(error) {
+            stuckCommand.stop();
+            disconnectSource(current.source);
+            current = null;
+            root.commandError = error;
+            startNext();
             // Deliberately no poll here. Re-reading after every command meant a
-            // slider drag queued a device read per command, each reporting the
-            // state from when it started, all landing out of order on top of
-            // the values being dragged. settleRead waits for the activity to
+            // slider drag queued a device read per command, all landing on top
+            // of the values being dragged. settleRead waits for the activity to
             // stop instead.
             settleRead.restart();
         }
+    }
 
-        function run(command) {
-            serial += 1;
-            pending += 1;
-            lastRunAt = Date.now();
-            connectSource(command + " # " + serial);
-        }
+    // A command that never returns must not hold up the ones behind it, or keep
+    // reads off for the life of the session.
+    Timer {
+        id: stuckCommand
+
+        interval: root.stuckMs
+        onTriggered: shell.finish(i18n("%1 did not finish", shell.current.program))
     }
 
     // One re-read once commands stop arriving, rather than one per command.
@@ -248,32 +303,36 @@ PlasmoidItem {
     }
 
     onExpandedChanged: {
-        adoptDeviceValues = true;
-        if (expanded) {
+        root.adoptDeviceValues = true;
+        if (root.expanded) {
             statusSource.poll();
             agentLightSource.poll();
         } else {
-            brightnessDragging = false;
-            temperatureDragging = false;
+            root.commandError = "";
+            root.brightnessDragging = false;
+            root.temperatureDragging = false;
         }
     }
 
-    function reportCommandFailure(program, exitCode, stderr) {
-        // Cleared by the next successful read, so a transient failure does not
-        // stick around once the device is answering again.
-        root.errorText = stderr.length > 0 ? i18n("%1: %2", program, stderr) : i18n("%1 exited with %2", program, exitCode);
+    function failureText(program, exitCode, stderr) {
+        return stderr.length > 0 ? i18n("%1: %2", program, stderr) : i18n("%1 exited with %2", program, exitCode);
     }
 
     function applyDeviceRead(exitCode, stdout, stderr) {
-        root.deviceProbed = true;
-
         if (exitCode !== 0) {
+            root.deviceProbed = true;
             root.devicePresent = false;
-            root.reportCommandFailure("litra", exitCode, stderr);
+            root.errorText = root.failureText("litra", exitCode, stderr);
             return;
         }
 
         const state = Litra.deviceStateFromJson(stdout);
+        if (state.error === Litra.ERROR_GARBLED) {
+            // Nothing in this read can be trusted. Keep what the last one said
+            // and wait for the next.
+            return;
+        }
+        root.deviceProbed = true;
         if (!state.ok) {
             root.devicePresent = false;
             root.errorText = state.error === Litra.ERROR_BAD_JSON ? i18n("Could not read the litra device list") : i18n("Unexpected output from litra");
@@ -326,14 +385,14 @@ PlasmoidItem {
         // The device stores brightness while it is off and stays off, so the
         // slider is live either way; gating it on lightOn made the control
         // look broken and then snap back on the next read.
-        shell.run("litra brightness --percentage " + root.brightness);
+        shell.run("litra", root.litraCommand + " brightness --percentage " + root.brightness, "brightness");
     }
 
     function applyTemperature() {
         if (!root.controlsEnabled) {
             return;
         }
-        shell.run("litra temperature --value " + root.temperature);
+        shell.run("litra", root.litraCommand + " temperature --value " + root.temperature, "temperature");
     }
 
     function togglePower() {
@@ -344,15 +403,11 @@ PlasmoidItem {
         const turningOn = !root.lightOn;
         root.powerHeldUntil = Date.now() + root.settleMs;
 
-        if (turningOn) {
-            // One chained command rather than three sources: the executable
-            // engine runs separate sources concurrently, and three `litra`
-            // processes racing for the same HID handle is how a toggle ends up
-            // half applied.
-            shell.run("litra on && litra brightness --percentage " + root.brightness + " && litra temperature --value " + root.temperature);
-        } else {
-            shell.run("litra off");
-        }
+        // Power only. The device keeps its brightness and temperature while off,
+        // and the values shown here can be older than what it holds: writing
+        // them back once replaced the user's 250 lm with agent-light's 40.
+        shell.run("litra", root.litraCommand + (turningOn ? " on" : " off"), "power");
+        root.adoptDeviceValues = true;
 
         // Optimistic, so the click feels instant. The read that follows the
         // command, and every poll after it, is what makes it true.
@@ -363,8 +418,9 @@ PlasmoidItem {
         // enable/disable, not only start/stop, so the choice outlives a logout.
         // Through shell.run because a stopping service may still be switching
         // the light off, and no device read may overlap that.
-        shell.run("systemctl --user " + (on ? "enable" : "disable") + " --now " + root.agentLightUnit);
+        shell.run("systemctl", "systemctl --user " + (on ? "enable" : "disable") + " --now " + root.agentLightUnit, "agentLight");
         root.agentLightOn = on;
+        root.adoptDeviceValues = true;
     }
 
     // Throttle slider updates to ~12 Hz so we don't flood the device with

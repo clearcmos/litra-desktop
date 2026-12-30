@@ -7,7 +7,7 @@ url='https://github.com/clearcmos/litra-desktop'
 license=('MIT')
 # The widget shells out to the `litra` CLI and links nothing, so the stock
 # upstream package is all it needs.
-depends=('litra' 'plasma-workspace')
+depends=('litra' 'plasma-workspace' 'plasma5support')
 source=("$pkgname::git+https://github.com/clearcmos/litra-desktop.git")
 sha256sums=('SKIP')
 

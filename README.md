@@ -8,12 +8,14 @@ contains no copy of that project and patches nothing in it.
 
 ## Features
 
-- Reads the device on a timer, so the icon, sliders and tooltip follow the
-  light even when something else changes it: a shell, a keybinding, the MCP
-  server, or the button on the light itself.
+- Reads the device on a timer, so the icon and tooltip follow the light even
+  when something else changes it: a shell, a keybinding, the MCP server, or the
+  button on the light itself. The sliders take the light's values when the popup
+  opens.
 - Brightness and temperature sliders, throttled to roughly 12 Hz, live whether
   the light is on or off (the device stores both while it is off).
-- Lightbulb icon, lit only when the hardware reports the light as on.
+- Lightbulb icon that changes on click and is corrected by the next read if the
+  light did not follow.
 - Middle-click the tray icon to toggle power without opening the popup.
 
 ## Install on Arch
@@ -47,14 +49,17 @@ bash tray-plasmoid/tests/run-unit-tests.sh
 npx --yes prettier@3.10.3 --check 'tray-plasmoid/**/*.mjs'
 bash tray-plasmoid/tests/run-qml-checks.sh
 bash tray-plasmoid/tests/check-packaging.sh
-shellcheck tray-plasmoid/install.sh tray-plasmoid/tests/*.sh
+node tray-plasmoid/tests/widget/run.mjs
+shellcheck tray-plasmoid/install.sh tray-plasmoid/tests/*.sh tray-plasmoid/tests/widget/bin/*
 shellcheck --shell=bash --exclude=SC2034,SC2154,SC2164 PKGBUILD
 ```
 
 The plasmoid's parsing and unit-conversion logic lives in
 [`tray-plasmoid/package/contents/code/litra.mjs`](tray-plasmoid/package/contents/code/litra.mjs),
 an ECMAScript module that QML and Node both load unchanged, so it is tested
-without Qt, Plasma or a connected light.
+without Qt, Plasma or a connected light. `tests/widget/run.mjs` runs the widget
+itself off screen against a fake light; it needs Plasma installed, so it does not
+run in CI.
 
 ## License
 

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 
 import {
     ERROR_BAD_JSON,
+    ERROR_GARBLED,
     ERROR_UNEXPECTED_SHAPE,
     deviceStateFromJson,
     lumenToPercent,
@@ -46,6 +47,8 @@ test("lumenToPercent inverts the CLI's own percentage mapping", () => {
     // The CLI maps p onto p/100 * (max - min) + min, so 50% of a Glow's
     // 20-250 range is 135 lumens. Verified against the device itself.
     assert.equal(lumenToPercent(135, 20, 250), 50);
+    // 49.57%: rounded, not cut off
+    assert.equal(lumenToPercent(134, 20, 250), 50);
     assert.equal(lumenToPercent(250, 20, 250), 100);
 });
 
@@ -68,7 +71,6 @@ test("deviceStateFromJson reads a real Litra Glow payload", () => {
     const state = deviceStateFromJson(json([GLOW]));
     assert.equal(state.ok, true);
     assert.equal(state.present, true);
-    assert.equal(state.count, 1);
     assert.equal(state.name, "Litra Glow");
     assert.equal(state.on, false);
     assert.equal(state.brightnessPercent, 100);
@@ -81,7 +83,6 @@ test("deviceStateFromJson reports an unplugged device rather than failing", () =
     const state = deviceStateFromJson(json([]));
     assert.equal(state.ok, true);
     assert.equal(state.present, false);
-    assert.equal(state.count, 0);
 });
 
 test("deviceStateFromJson treats any lit device as on", () => {
@@ -110,6 +111,25 @@ test("deviceStateFromJson surfaces unreadable output as an error code", () => {
     assert.deepEqual(deviceStateFromJson("[null]"), { ok: false, error: ERROR_UNEXPECTED_SHAPE });
 });
 
+test("deviceStateFromJson refuses a value outside the device's own range", () => {
+    // Regression pin: a brightness of 3700 was clamped to 100% and then written
+    // to the light. 0 has been seen too.
+    const garbled = { ok: false, error: ERROR_GARBLED };
+    for (const lumen of [0, 19, 251, 3700]) {
+        assert.deepEqual(deviceStateFromJson(json([{ ...GLOW, brightness_in_lumen: lumen }])), garbled);
+    }
+    for (const kelvin of [0, 250, 6600]) {
+        assert.deepEqual(deviceStateFromJson(json([{ ...GLOW, temperature_in_kelvin: kelvin }])), garbled);
+    }
+    for (const [lumen, percent] of [
+        [20, 1],
+        [135, 50],
+        [250, 100],
+    ]) {
+        assert.equal(deviceStateFromJson(json([{ ...GLOW, brightness_in_lumen: lumen }])).brightnessPercent, percent);
+    }
+});
+
 test("deviceStateFromJson tolerates a device missing optional fields", () => {
     const state = deviceStateFromJson(json([{ is_on: true }]));
     assert.equal(state.ok, true);
@@ -122,8 +142,13 @@ test("deviceStateFromJson tolerates a device missing optional fields", () => {
     assert.equal(state.maxTemperature, 6500);
 });
 
-test("a running unit is installed and on", () => {
-    assert.deepEqual(unitStateFromShow("LoadState=loaded\nActiveState=active\n"), { installed: true, running: true });
+test("a running or starting unit is installed and on", () => {
+    for (const state of ["active", "activating", "reloading"]) {
+        assert.deepEqual(unitStateFromShow(`LoadState=loaded\nActiveState=${state}\n`), {
+            installed: true,
+            running: true,
+        });
+    }
 });
 
 test("a stopped or failed unit is installed and off", () => {

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Fake `systemctl` for the off-screen widget tests: one unit whose state is in
+# $FAKE_LIGHT/unit. Disabling it does what a stopping agent-light does: light
+# off, then the user's own 250 lm back once the fade is over.
+
+case "$*" in
+*show*)
+    if [ -e "$FAKE_LIGHT/show-fails" ]; then
+        echo "Failed to connect to bus" >&2
+        exit 1
+    fi
+    printf 'LoadState=loaded\nActiveState=%s\n' "$(cat "$FAKE_LIGHT/unit")"
+    ;;
+*disable*)
+    if [ -e "$FAKE_LIGHT/disable-fails" ]; then
+        echo "Failed to disable unit: Access denied" >&2
+        exit 1
+    fi
+    echo false >"$FAKE_LIGHT/on"
+    sleep 1
+    echo 250 >"$FAKE_LIGHT/lumen"
+    echo inactive >"$FAKE_LIGHT/unit"
+    ;;
+*enable*) echo active >"$FAKE_LIGHT/unit" ;;
+esac

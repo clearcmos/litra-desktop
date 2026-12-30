@@ -121,4 +121,5 @@ echo "using $qmllint ($version): full check, types resolved"
 # `unqualified` is off because i18n() is injected into the QML engine by Plasma
 # at runtime and cannot be resolved by any linter. Every other category stays
 # on, which is where the findings worth having come from.
-exec "$qmllint" --unqualified disable "$qml_file" "$js_file"
+# qmllint exits 0 on warnings unless it is given a limit.
+exec "$qmllint" --max-warnings 0 --unqualified disable "$qml_file" "$js_file"
